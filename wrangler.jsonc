@@ -1,0 +1,8 @@
+{
+  "name": "sisfo-keuangan-web",
+  "compatibility_date": "2026-12-16",
+  "assets": {
+    "directory": "./build",
+    "not_found_handling": "single-page-application"
+  }
+}
