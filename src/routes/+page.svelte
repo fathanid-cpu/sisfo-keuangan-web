@@ -23,6 +23,13 @@
   let jenisList = [];
   let tahunAjarans = [];
   let usersList = [];
+  let rolesList = [];
+  let settings = {
+    nama_yayasan: 'YAYASAN PENDIDIKAN ISLAM MIFTAHUL KHOIROT',
+    alamat_yayasan: 'Branjang, Kec. Ungaran Barat, Kab. Semarang',
+    telp_yayasan: '0812-0000-0000',
+    nama_bendahara: 'Bendahara Yayasan'
+  };
 
   // Dashboard state
   const now = new Date();
@@ -36,12 +43,15 @@
     realisasi: 0,
     sisa: 0,
     total_tunggakan_all: 0,
-    persentase: 100,
+    total_kas_kumulatif: 0,
+    persentase: 0,
     kas_bulan_ini: 0,
     kas_hari_ini: 0,
     keluar_bulan_ini: 0,
     surplus_bulan_ini: 0,
-    units: []
+    units: [],
+    tren: [],
+    recent: []
   };
 
   // Loket & Riwayat state
@@ -58,18 +68,16 @@
   let bayarLoading = false;
   let kwitansiModal = null;
 
-  // Void Modal
+  // Void & Diskon
   let voidModal = null;
   let voidAlasan = '';
   let voidLogs = [];
-
-  // Diskon/Keringanan Modal
   let diskonModal = null;
   let diskonNominal = 0;
   let diskonKet = '';
 
   // Akuntansi / Pembukuan state
-  let akSubTab = 'bku'; // bku | keluar | surplus | void
+  let akSubTab = 'bku';
   let akUnit = 0;
   let akBulan = 0;
   let akTahun = now.getFullYear();
@@ -106,17 +114,17 @@
     id: 0, nis: '', nisn: '', nama: '', jenis_kelamin: 'L',
     unit_sekolah_id: '', kelas_id: '', nama_wali: '', no_hp: '', alamat: '', status: 'aktif'
   };
-
-  // Mutasi / Kenaikan Kelas
   let mutasiModal = false;
   let mutasiForm = { dari_kelas_id: '', ke_kelas_id: '', mode: 'naik' };
 
   // Kelas state
+  let kelasUnitTab = 0;
   let kelasModal = false;
-  let kelasForm = { nama_kelas: '', wali_kelas: '', unit_sekolah_id: '' };
+  let kelasForm = { id: 0, nama_kelas: '', wali_kelas: '', unit_sekolah_id: '' };
 
   // Tagihan & Jenis state
   let jenisForm = { nama: '', nominal: '', periode: 'bulanan' };
+  let editJenisModal = null;
   let genForm = {
     jenis_pembayaran_id: '',
     unit_sekolah_id: 0,
@@ -129,11 +137,14 @@
 
   // Laporan state
   let lapUnit = 0;
-  let lapJenis = 'pemasukan';
+  let lapBulan = 0;
+  let lapTahun = now.getFullYear();
+  let lapJenis = 'konsolidasi'; // konsolidasi | bku | pemasukan | pengeluaran | tunggakan
 
-  // Pengaturan Tahun Ajaran
+  // Pengaturan state
   let taNama = '';
-  let taAktif = true;
+  let userModal = false;
+  let userForm = { id: 0, name: '', email: '', password: '', unit_sekolah_id: '', role_name: 'operator_mts', is_active: true };
 
   const bulanList = [
     { id: 1, nama: 'Januari' }, { id: 2, nama: 'Februari' }, { id: 3, nama: 'Maret' },
@@ -224,16 +235,18 @@
 
   async function loadMasters() {
     try {
-      const [u, k, j, ta] = await Promise.all([
+      const [u, k, j, ta, st] = await Promise.all([
         apiFetch('/api/units'),
         apiFetch('/api/kelas'),
         apiFetch('/api/jenis-pembayarans'),
-        apiFetch('/api/tahun-ajarans')
+        apiFetch('/api/tahun-ajarans'),
+        apiFetch('/api/settings').catch(() => ({}))
       ]);
       units = u || [];
       kelasList = k || [];
       jenisList = j || [];
       tahunAjarans = ta || [];
+      if (st && st.nama_yayasan) settings = { ...settings, ...st };
       if (jenisList.length && !genForm.jenis_pembayaran_id) {
         genForm.jenis_pembayaran_id = jenisList[0].id;
       }
@@ -282,6 +295,23 @@
     }
   }
 
+  async function loadLaporanData() {
+    try {
+      const [ringkasan, masuk, keluar, tag] = await Promise.all([
+        apiFetch(`/api/akuntansi/ringkasan?unit_id=${lapUnit}&bulan=${lapBulan}&tahun=${lapTahun}`),
+        apiFetch(`/api/pembayarans?unit_id=${lapUnit}`),
+        apiFetch(`/api/pengeluarans?unit_id=${lapUnit}`),
+        apiFetch(`/api/tagihans?status=belum_lunas&unit_id=${lapUnit}`)
+      ]);
+      akData = ringkasan;
+      pembayarans = masuk || [];
+      pengeluarans = keluar || [];
+      tagihans = tag || [];
+    } catch (e) {
+      notify(e.message, 'error');
+    }
+  }
+
   async function loadSiswas() {
     try {
       siswas = await apiFetch(`/api/siswas?q=${encodeURIComponent(siswaQ)}&unit_id=${siswaUnit}&kelas_id=${siswaKelas}`);
@@ -290,9 +320,11 @@
     }
   }
 
-  async function loadUsers() {
+  async function loadUsersAndRoles() {
     try {
-      usersList = await apiFetch('/api/users');
+      const [u, r] = await Promise.all([apiFetch('/api/users'), apiFetch('/api/roles').catch(() => [])]);
+      usersList = u || [];
+      rolesList = r || [];
     } catch (e) {
       console.error(e);
     }
@@ -305,9 +337,9 @@
     if (tab === 'akuntansi') loadAkuntansi();
     if (tab === 'siswa') { loadMasters(); loadSiswas(); }
     if (tab === 'kelas') loadMasters();
-    if (tab === 'tagihan') loadMasters();
-    if (tab === 'laporan') { loadPembayarans(); loadTagihans(); }
-    if (tab === 'pengaturan') { loadMasters(); loadUsers(); }
+    if (tab === 'tagihan') { loadMasters(); tagihanStatus = ''; tagihanUnit = 0; loadTagihans(); }
+    if (tab === 'laporan') loadLaporanData();
+    if (tab === 'pengaturan') { loadMasters(); loadUsersAndRoles(); }
   }
 
   function openBayar(t) {
@@ -509,20 +541,31 @@
     }
   }
 
+  function openKelasModal(k = null) {
+    if (k) {
+      kelasForm = { id: k.id, nama_kelas: k.nama_kelas, wali_kelas: k.wali_kelas || '', unit_sekolah_id: k.unit_sekolah_id || '' };
+    } else {
+      kelasForm = { id: 0, nama_kelas: '', wali_kelas: '', unit_sekolah_id: kelasUnitTab || units[0]?.id || '' };
+    }
+    kelasModal = true;
+  }
+
   async function saveKelas(e) {
     e.preventDefault();
     try {
-      await apiFetch('/api/kelas', {
-        method: 'POST',
-        body: JSON.stringify({
-          nama_kelas: kelasForm.nama_kelas,
-          wali_kelas: kelasForm.wali_kelas,
-          unit_sekolah_id: kelasForm.unit_sekolah_id ? Number(kelasForm.unit_sekolah_id) : null
-        })
-      });
+      const payload = {
+        nama_kelas: kelasForm.nama_kelas,
+        wali_kelas: kelasForm.wali_kelas,
+        unit_sekolah_id: kelasForm.unit_sekolah_id ? Number(kelasForm.unit_sekolah_id) : null
+      };
+      if (kelasForm.id) {
+        await apiFetch(`/api/kelas/${kelasForm.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        notify('Data kelas & wali kelas diperbarui');
+      } else {
+        await apiFetch('/api/kelas', { method: 'POST', body: JSON.stringify(payload) });
+        notify('Kelas baru berhasil dibuat');
+      }
       kelasModal = false;
-      kelasForm = { nama_kelas: '', wali_kelas: '', unit_sekolah_id: '' };
-      notify('Kelas baru berhasil dibuat');
       await loadMasters();
     } catch (err) {
       notify(err.message, 'error');
@@ -559,6 +602,38 @@
     }
   }
 
+  async function updateJenis(e) {
+    e.preventDefault();
+    if (!editJenisModal) return;
+    try {
+      await apiFetch(`/api/jenis-pembayarans/${editJenisModal.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          nama: editJenisModal.nama,
+          nominal: Number(editJenisModal.nominal),
+          periode: editJenisModal.periode,
+          aktif: true
+        })
+      });
+      editJenisModal = null;
+      notify('Tarif default berhasil diperbarui');
+      await loadMasters();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
+  async function deleteJenis(j) {
+    if (!confirm(`Hapus pos pembayaran "${j.nama}"?`)) return;
+    try {
+      await apiFetch(`/api/jenis-pembayarans/${j.id}`, { method: 'DELETE' });
+      notify('Pos pembayaran dihapus');
+      await loadMasters();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
   async function runGenerateTagihan(e) {
     e.preventDefault();
     genLoading = true;
@@ -575,7 +650,7 @@
         })
       });
       notify(res.message);
-      await loadDashboard();
+      await Promise.all([loadDashboard(), loadTagihans()]);
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -588,7 +663,7 @@
     try {
       await apiFetch('/api/tahun-ajarans', {
         method: 'POST',
-        body: JSON.stringify({ nama: taNama, aktif: taAktif })
+        body: JSON.stringify({ nama: taNama, aktif: true })
       });
       taNama = '';
       notify('Tahun ajaran ditambahkan');
@@ -603,6 +678,46 @@
       await apiFetch(`/api/tahun-ajarans/${id}/aktifkan`, { method: 'PUT' });
       notify('Tahun ajaran aktif diperbarui');
       await loadMasters();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
+  async function saveProfilYayasan(e) {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify(settings) });
+      notify('Profil kop yayasan berhasil disimpan');
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
+  function openUserModal(u = null) {
+    if (u) {
+      userForm = { id: u.id, name: u.name, email: u.email, password: '', unit_sekolah_id: u.unit_sekolah_id || '', role_name: u.role, is_active: u.is_active };
+    } else {
+      userForm = { id: 0, name: '', email: '', password: '', unit_sekolah_id: '', role_name: rolesList[0]?.name || 'staff', is_active: true };
+    }
+    userModal = true;
+  }
+
+  async function saveUser(e) {
+    e.preventDefault();
+    try {
+      const payload = {
+        ...userForm,
+        unit_sekolah_id: userForm.unit_sekolah_id ? Number(userForm.unit_sekolah_id) : null
+      };
+      if (userForm.id) {
+        await apiFetch(`/api/users/${userForm.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        notify('Akun petugas diperbarui');
+      } else {
+        await apiFetch('/api/users', { method: 'POST', body: JSON.stringify(payload) });
+        notify('Petugas baru ditambahkan');
+      }
+      userModal = false;
+      await loadUsersAndRoles();
     } catch (err) {
       notify(err.message, 'error');
     }
@@ -626,23 +741,28 @@
     downloadFile(csv, `Buku-Kas-Umum-${new Date().toISOString().slice(0,10)}.csv`);
   }
 
-  function exportCSV() {
-    let csv = '';
-    let filename = '';
-    if (lapJenis === 'pemasukan') {
-      csv = 'No Kwitansi,Tanggal,NIS,Nama Siswa,Unit,Kelas,Jenis Pembayaran,Periode,Nominal,Metode,Petugas\n';
+  function exportLaporan() {
+    if (lapJenis === 'bku' || lapJenis === 'konsolidasi') {
+      exportBKU();
+    } else if (lapJenis === 'pemasukan') {
+      let csv = 'No Kwitansi,Tanggal,NIS,Nama Siswa,Unit,Kelas,Jenis Pembayaran,Periode,Nominal,Metode,Petugas\n';
       pembayarans.forEach(p => {
         csv += `"${p.nomor_kwitansi}","${p.tanggal}","${p.nis}","${p.nama}","${p.unit}","${p.kelas}","${p.jenis}","${p.periode}",${p.jumlah_bayar},"${p.metode}","${p.diterima_oleh}"\n`;
       });
-      filename = `Laporan-Kas-Masuk-${new Date().toISOString().slice(0,10)}.csv`;
+      downloadFile(csv, `Jurnal-Kas-Masuk-${new Date().toISOString().slice(0,10)}.csv`);
+    } else if (lapJenis === 'pengeluaran') {
+      let csv = 'No Bukti,Tanggal,Unit,Kategori,Uraian,Nominal,Sumber Kas,Petugas\n';
+      pengeluarans.forEach(pg => {
+        csv += `"${pg.nomor_bukti}","${pg.tanggal}","${pg.unit}","${pg.kategori}","${pg.uraian}",${pg.jumlah},"${pg.metode}","${pg.dicatat_oleh}"\n`;
+      });
+      downloadFile(csv, `Jurnal-Kas-Keluar-${new Date().toISOString().slice(0,10)}.csv`);
     } else {
-      csv = 'NIS,Nama Siswa,Unit,Kelas,Jenis Tagihan,Periode,Tagihan Akhir,Terbayar,Sisa Tunggakan,Status\n';
+      let csv = 'NIS,Nama Siswa,Unit,Kelas,Jenis Tagihan,Periode,Tagihan Akhir,Terbayar,Sisa Tunggakan,Status\n';
       tagihans.filter(t => t.status !== 'lunas').forEach(t => {
         csv += `"${t.nis}","${t.nama}","${t.unit}","${t.kelas}","${t.jenis}","${t.periode}",${t.target},${t.terbayar},${t.sisa},"${t.status}"\n`;
       });
-      filename = `Laporan-Tunggakan-${new Date().toISOString().slice(0,10)}.csv`;
+      downloadFile(csv, `Rekap-Piutang-Siswa-${new Date().toISOString().slice(0,10)}.csv`);
     }
-    downloadFile(csv, filename);
   }
 
   onMount(async () => {
@@ -667,6 +787,12 @@
     ? kelasList.filter(k => Number(k.unit_sekolah_id) === Number(genForm.unit_sekolah_id))
     : kelasList;
 
+  $: displayedKelas = kelasUnitTab === 0
+    ? kelasList
+    : kelasList.filter(k => Number(k.unit_sekolah_id) === Number(kelasUnitTab));
+
+  $: maxTrenVal = Math.max(100000, ...(dash.tren || []).map(t => Math.max(t.masuk || 0, t.keluar || 0)));
+
   $: activeTA = tahunAjarans.find(t => t.aktif)?.nama || '2026/2027';
 
   const navItems = [
@@ -676,7 +802,7 @@
     { id: 'siswa', label: 'Data Siswa', short: 'Siswa', icon: 'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z' },
     { id: 'kelas', label: 'Kelas & Unit', short: 'Kelas', icon: 'M5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82zM12 3L1 9l11 6 9-4.91V17h2V9L12 3z' },
     { id: 'tagihan', label: 'Master Tagihan', short: 'Tagihan', icon: 'M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z' },
-    { id: 'laporan', label: 'Laporan & Ekspor', short: 'Laporan', icon: 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z' },
+    { id: 'laporan', label: 'Laporan Keuangan', short: 'Laporan', icon: 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z' },
     { id: 'pengaturan', label: 'Pengaturan', short: 'Akun', icon: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z' }
   ];
 </script>
@@ -693,7 +819,6 @@
 {/if}
 
 {#if !token}
-  <!-- CLEAN MINIMAL LOGIN -->
   <div class="min-h-screen bg-slate-50 flex items-center justify-center p-4">
     <div class="w-full max-w-md bg-white rounded-3xl border border-slate-200/80 shadow-xl shadow-slate-200/50 overflow-hidden">
       <div class="px-8 pt-8 pb-6 border-b border-slate-100">
@@ -712,17 +837,13 @@
 
       <form on:submit={handleLogin} class="p-8 space-y-5">
         {#if loginError}
-          <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
-            {loginError}
-          </div>
+          <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">{loginError}</div>
         {/if}
-
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1.5">Email Petugas</label>
           <input type="email" bind:value={email} required placeholder="admin@miftahulkhoirot.sch.id"
             class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition" />
         </div>
-
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1.5">Kata Sandi</label>
           <div class="relative">
@@ -734,7 +855,6 @@
             </button>
           </div>
         </div>
-
         <button type="submit" disabled={loginLoading}
           class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-md shadow-emerald-600/20 transition disabled:opacity-50">
           {loginLoading ? 'Memverifikasi...' : 'Masuk ke Portal'}
@@ -743,9 +863,8 @@
     </div>
   </div>
 {:else}
-  <!-- CLEAN LIGHT + EMERALD GREEN SHELL -->
   <div class="min-h-screen bg-[#F8FAFC] text-slate-800 flex flex-col md:flex-row pb-20 md:pb-0">
-    <!-- CLEAN WHITE SIDEBAR -->
+    <!-- SIDEBAR -->
     <aside class="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-slate-200/90 z-30">
       <div class="px-6 py-5 border-b border-slate-100 flex items-center gap-3">
         <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white font-extrabold text-sm flex items-center justify-center shadow-sm shadow-emerald-600/20">MK</div>
@@ -776,7 +895,7 @@
       </div>
     </aside>
 
-    <!-- CONTENT WRAPPER -->
+    <!-- CONTENT -->
     <div class="flex-1 md:pl-64 flex flex-col min-w-0">
       <header class="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200/80 px-4 md:px-8 py-3.5 flex items-center justify-between gap-4">
         <div class="flex items-center gap-2.5 md:hidden">
@@ -789,6 +908,8 @@
 
         <div class="hidden md:flex items-center gap-2">
           <h2 class="text-base font-bold text-slate-900">{navItems.find(n => n.id === activeTab)?.label}</h2>
+          <span class="text-xs text-slate-400">•</span>
+          <span class="text-xs text-slate-500">{unitFilter === 0 ? 'Mode Global Yayasan' : units.find(u => u.id === unitFilter)?.nama}</span>
         </div>
 
         <div class="flex items-center gap-2.5">
@@ -796,100 +917,160 @@
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
             Live • {lastSync}
           </span>
-          <button on:click={logout} class="md:hidden px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-rose-600">
-            Keluar
-          </button>
+          <button on:click={logout} class="md:hidden px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-rose-600">Keluar</button>
         </div>
       </header>
 
       <main class="p-4 md:p-8 max-w-7xl w-full mx-auto space-y-6">
-        <!-- 1. DASHBOARD RINGKASAN -->
+        <!-- 1. RINGKASAN (DASHBOARD DINAMIS) -->
         {#if activeTab === 'dashboard'}
-          <div class="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div>
-              <div class="flex items-center gap-2.5">
-                <h3 class="text-base font-bold text-slate-900">Ikhtisar Keuangan & Arus Kas</h3>
-                <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">{dash.periode}</span>
+          <!-- HERO & QUICK ACTIONS -->
+          <div class="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-base font-bold text-slate-900">{settings.nama_yayasan}</h3>
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">{dash.periode}</span>
               </div>
-              <p class="text-xs text-slate-500 mt-1">Ringkasan pendapatan tagihan, kas keluar operasional, dan surplus/defisit periode berjalan</p>
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button on:click={() => switchTab('loket')} class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition">
+                  + Terima Pembayaran
+                </button>
+                <button on:click={() => { switchTab('akuntansi'); akSubTab = 'keluar'; }} class="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-700 text-xs font-bold transition">
+                  - Catat Kas Keluar
+                </button>
+                <button on:click={() => switchTab('tagihan')} class="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-emerald-400 text-slate-700 text-xs font-bold transition">
+                  Generate Tagihan
+                </button>
+              </div>
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
+              <select bind:value={unitFilter} on:change={loadDashboard} class="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/50 text-xs font-bold text-emerald-800">
+                <option value={0}>Global (Semua Unit)</option>
+                {#each units as u}<option value={u.id}>{u.nama}</option>{/each}
+              </select>
               <select bind:value={bulan} on:change={loadDashboard} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white text-slate-700">
                 {#each bulanList as b}<option value={b.id}>{b.nama}</option>{/each}
               </select>
               <select bind:value={tahun} on:change={loadDashboard} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white text-slate-700">
                 {#each [2025, 2026, 2027] as t}<option value={t}>{t}</option>{/each}
               </select>
-              <select bind:value={unitFilter} on:change={loadDashboard} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white text-slate-700">
-                <option value={0}>Semua Unit</option>
-                {#each units as u}<option value={u.id}>{u.nama}</option>{/each}
-              </select>
               <button on:click={() => { autoSync = !autoSync; }}
-                class="px-3.5 py-2 rounded-xl text-xs font-semibold border transition {autoSync ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200'}">
-                Auto-Sync {autoSync ? 'ON' : 'OFF'}
+                class="px-3 py-2 rounded-xl text-xs font-semibold border transition {autoSync ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'}">
+                Sync {autoSync ? 'ON' : 'OFF'}
               </button>
             </div>
           </div>
 
-          <!-- KPI CARDS -->
+          <!-- 4 KPI CARDS (KOMBINASI PERIODE + KUMULATIF) -->
           <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div class="bg-white rounded-2xl border border-slate-200/80 p-5">
-              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Kas Masuk (Periode)</div>
-              <div class="text-2xl font-extrabold text-emerald-600 mt-2 tabular-nums">{rp(dash.kas_bulan_ini)}</div>
+            <div class="bg-white rounded-2xl border border-emerald-200/80 p-5">
+              <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Saldo Kas Bersih (Kumulatif)</div>
+              <div class="text-2xl font-extrabold text-emerald-600 mt-2 tabular-nums">{rp(dash.total_kas_kumulatif)}</div>
               <div class="text-xs text-slate-500 mt-2">Hari ini: <strong class="text-slate-700">{rp(dash.kas_hari_ini)}</strong></div>
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5">
-              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Kas Keluar / Beban</div>
-              <div class="text-2xl font-extrabold text-rose-600 mt-2 tabular-nums">{rp(dash.keluar_bulan_ini)}</div>
-              <div class="text-xs text-slate-500 mt-2">Surplus/Defisit: <strong class="{dash.surplus_bulan_ini >= 0 ? 'text-emerald-700' : 'text-rose-600'}">{rp(dash.surplus_bulan_ini)}</strong></div>
+              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Arus Kas ({dash.periode})</div>
+              <div class="text-lg font-extrabold text-slate-900 mt-2 tabular-nums">+{rp(dash.kas_bulan_ini)}</div>
+              <div class="text-xs text-rose-600 mt-1.5 font-semibold">Keluar: -{rp(dash.keluar_bulan_ini)}</div>
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5">
               <div class="flex items-center justify-between">
-                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Realisasi Tagihan</div>
-                <span class="px-2 py-0.5 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700">{dash.persentase}%</span>
+                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Realisasi Tagihan Bulan Ini</div>
+                <span class="px-2 py-0.5 rounded-md text-xs font-bold bg-slate-100 text-slate-700">{dash.persentase}%</span>
               </div>
               <div class="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">{rp(dash.realisasi)}</div>
-              <div class="w-full h-1.5 bg-slate-100 rounded-full mt-3 overflow-hidden">
-                <div class="h-full bg-emerald-500 rounded-full transition-all duration-500" style="width: {Math.min(100, dash.persentase)}%"></div>
-              </div>
+              <div class="text-xs text-slate-500 mt-2">Target bulan ini: {rp(dash.target)}</div>
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5">
-              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Piutang Siswa (Tunggakan)</div>
+              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Piutang Siswa</div>
               <div class="text-2xl font-extrabold text-amber-600 mt-2 tabular-nums">{rp(dash.total_tunggakan_all)}</div>
               <div class="text-xs text-slate-500 mt-2">{dash.siswa_aktif} siswa aktif terdata</div>
             </div>
           </div>
 
-          <!-- PER UNIT PROGRESS -->
-          <div class="bg-white rounded-2xl border border-slate-200/80 p-6">
-            <h4 class="text-sm font-bold text-slate-900 mb-4">Kolektibilitas per Unit Pendidikan</h4>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {#each dash.units || [] as u}
-                <div class="p-4 rounded-2xl border border-slate-200/70 bg-slate-50/40 hover:border-emerald-300 transition">
-                  <div class="flex items-start justify-between gap-2">
-                    <div>
-                      <div class="font-bold text-sm text-slate-900">{u.nama}</div>
-                      <div class="text-xs text-slate-500 mt-0.5">{u.siswa} siswa aktif • Target {rp(u.target)}</div>
+          <!-- GRAFIK TREN ARUS KAS & AKTIVITAS TERKINI -->
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-6 flex flex-col justify-between">
+              <div class="flex items-center justify-between mb-6">
+                <div>
+                  <h4 class="text-sm font-bold text-slate-900">Tren Arus Kas 6 Bulan Terakhir</h4>
+                  <p class="text-xs text-slate-500">Perbandingan Kas Masuk (Hijau) vs Kas Keluar (Merah)</p>
+                </div>
+                <div class="flex items-center gap-3 text-xs font-semibold">
+                  <span class="flex items-center gap-1.5 text-emerald-700"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-500"></span>Masuk</span>
+                  <span class="flex items-center gap-1.5 text-rose-600"><span class="w-2.5 h-2.5 rounded-xs bg-rose-400"></span>Keluar</span>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-6 gap-3 items-end h-44 pt-4 border-b border-slate-100 pb-2">
+                {#each dash.tren || [] as tr}
+                  <div class="flex flex-col items-center h-full justify-end group">
+                    <div class="w-full flex items-end justify-center gap-1.5 h-32">
+                      <div title="Masuk: {rp(tr.masuk)}" class="w-4 sm:w-5 bg-emerald-500 rounded-t-md transition-all duration-500"
+                        style="height: {Math.max(6, Math.round((tr.masuk / maxTrenVal) * 100))}%"></div>
+                      <div title="Keluar: {rp(tr.keluar)}" class="w-4 sm:w-5 bg-rose-400 rounded-t-md transition-all duration-500"
+                        style="height: {Math.max(4, Math.round((tr.keluar / maxTrenVal) * 100))}%"></div>
                     </div>
-                    <span class="text-sm font-extrabold text-emerald-600">{u.persen}%</span>
+                    <div class="text-[11px] font-bold text-slate-600 mt-2">{tr.label}</div>
                   </div>
-                  <div class="w-full h-1.5 bg-slate-200/80 rounded-full my-3 overflow-hidden">
-                    <div class="h-full bg-emerald-500 rounded-full" style="width: {Math.min(100, u.persen)}%"></div>
+                {/each}
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200/80 p-6">
+              <div class="flex items-center justify-between mb-4">
+                <h4 class="text-sm font-bold text-slate-900">Transaksi Masuk Terakhir</h4>
+                <button on:click={() => { switchTab('loket'); loketSubTab = 'riwayat'; }} class="text-xs font-bold text-emerald-600 hover:underline">Semua →</button>
+              </div>
+              <div class="divide-y divide-slate-100">
+                {#each dash.recent || [] as r}
+                  <div class="py-2.5 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-bold text-slate-900 truncate">{r.nama}</div>
+                      <div class="text-[11px] text-slate-500">{r.unit} • {r.jenis}</div>
+                    </div>
+                    <div class="text-right shrink-0">
+                      <div class="text-xs font-extrabold text-emerald-600 tabular-nums">+{rp(r.jumlah)}</div>
+                      <div class="text-[10px] text-slate-400">{r.tanggal}</div>
+                    </div>
                   </div>
-                  <div class="flex justify-between text-xs font-medium">
-                    <span class="text-emerald-700">Masuk: {rp(u.masuk)}</span>
-                    <span class="text-slate-500">Sisa: {rp(u.sisa)}</span>
+                {:else}
+                  <div class="py-10 text-center text-xs text-slate-400">Belum ada riwayat pembayaran.</div>
+                {/each}
+              </div>
+            </div>
+          </div>
+
+          <!-- PER UNIT PROGRESS & TUNGGAKAN -->
+          <div class="bg-white rounded-2xl border border-slate-200/80 p-6">
+            <h4 class="text-sm font-bold text-slate-900 mb-4">Ringkasan per Unit Pendidikan</h4>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {#each dash.units || [] as u}
+                <div class="p-4 rounded-2xl border border-slate-200/80 bg-slate-50/40 hover:border-emerald-300 transition flex flex-col justify-between">
+                  <div>
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-bold text-xs text-slate-900">{u.nama}</span>
+                      <span class="text-xs font-extrabold text-emerald-600">{u.persen}%</span>
+                    </div>
+                    <div class="text-[11px] text-slate-500 mt-1">{u.siswa} siswa aktif</div>
+                    <div class="w-full h-1.5 bg-slate-200/80 rounded-full my-3 overflow-hidden">
+                      <div class="h-full bg-emerald-500 rounded-full" style="width: {Math.min(100, u.persen)}%"></div>
+                    </div>
+                  </div>
+                  <div class="pt-2 border-t border-slate-200/60 flex justify-between text-[11px]">
+                    <span class="text-slate-500">Total Piutang:</span>
+                    <strong class="text-amber-700 tabular-nums">{rp(u.tunggakan)}</strong>
                   </div>
                 </div>
               {/each}
             </div>
           </div>
 
-        <!-- 2. LOKET PEMBAYARAN -->
+        <!-- 2. LOKET & KASIR -->
         {:else if activeTab === 'loket'}
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="inline-flex rounded-xl bg-white border border-slate-200 p-1">
@@ -958,12 +1139,8 @@
                         </td>
                         <td class="py-3 px-3 text-right space-x-1 whitespace-nowrap">
                           {#if t.status !== 'lunas'}
-                            <button on:click={() => openDiskon(t)} class="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-emerald-500 text-slate-600 text-xs font-semibold">
-                              Diskon
-                            </button>
-                            <button on:click={() => openBayar(t)} class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
-                              Bayar
-                            </button>
+                            <button on:click={() => openDiskon(t)} class="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-emerald-500 text-slate-600 text-xs font-semibold">Diskon</button>
+                            <button on:click={() => openBayar(t)} class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Bayar</button>
                           {:else}
                             <span class="text-xs text-emerald-600 font-semibold">✓ Lunas</span>
                           {/if}
@@ -1007,13 +1184,9 @@
                       <td class="py-3 px-3 text-xs uppercase text-slate-600">{p.metode}</td>
                       <td class="py-3 px-3 text-right space-x-1 whitespace-nowrap">
                         <button on:click={() => kwitansiModal = { nomor: p.nomor_kwitansi, nama: p.nama, nis: p.nis, unit: p.unit, kelas: p.kelas, jenis: p.jenis, periode: p.periode, jumlah: p.jumlah_bayar, metode: p.metode, petugas: p.diterima_oleh, tanggal: p.tanggal }}
-                          class="px-3 py-1 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold text-slate-700">
-                          Cetak
-                        </button>
+                          class="px-3 py-1 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold text-slate-700">Cetak</button>
                         <button on:click={() => { voidModal = p; voidAlasan = ''; }}
-                          class="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold">
-                          Void
-                        </button>
+                          class="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold">Void</button>
                       </td>
                     </tr>
                   {:else}
@@ -1024,28 +1197,24 @@
             </div>
           {/if}
 
-        <!-- 3. KAS & PEMBUKUAN (AKUNTANSI YAYASAN) -->
+        <!-- 3. KAS & PEMBUKUAN -->
         {:else if activeTab === 'akuntansi'}
-          <!-- POSISI SALDO KAS & ASET LANCAR -->
           <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5">
               <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Saldo Kas Tunai (Loket)</div>
               <div class="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">{rp(akData.saldo_tunai)}</div>
               <div class="text-xs text-slate-500 mt-1.5">Fisik uang tunai di bendahara</div>
             </div>
-
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5">
               <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Saldo Bank / Non-Tunai</div>
               <div class="text-2xl font-extrabold text-sky-700 mt-2 tabular-nums">{rp(akData.saldo_bank)}</div>
               <div class="text-xs text-slate-500 mt-1.5">Mutasi transfer & QRIS</div>
             </div>
-
             <div class="bg-white rounded-2xl border border-emerald-200 bg-emerald-50/30 p-5">
               <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Total Kas Likuid</div>
               <div class="text-2xl font-extrabold text-emerald-700 mt-2 tabular-nums">{rp(akData.total_kas)}</div>
               <div class="text-xs text-emerald-600 mt-1.5">Tunai + Rekening Bank</div>
             </div>
-
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5">
               <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Aset Lancar + Piutang</div>
               <div class="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">{rp(akData.total_aset_lancar)}</div>
@@ -1053,26 +1222,17 @@
             </div>
           </div>
 
-          <!-- FILTER & SUB-NAV AKUNTANSI -->
           <div class="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div class="flex flex-wrap gap-1.5">
-              <button on:click={() => akSubTab = 'bku'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'bku' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
-                Buku Kas Umum (BKU)
-              </button>
-              <button on:click={() => akSubTab = 'keluar'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'keluar' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
-                Pengeluaran Kas
-              </button>
-              <button on:click={() => akSubTab = 'surplus'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'surplus' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
-                Surplus / Defisit
-              </button>
-              <button on:click={() => akSubTab = 'void'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'void' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
-                Audit Void ({voidLogs.length})
-              </button>
+              <button on:click={() => akSubTab = 'bku'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'bku' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">Buku Kas Umum (BKU)</button>
+              <button on:click={() => akSubTab = 'keluar'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'keluar' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">Pengeluaran Kas</button>
+              <button on:click={() => akSubTab = 'surplus'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'surplus' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">Surplus / Defisit</button>
+              <button on:click={() => akSubTab = 'void'} class="px-3.5 py-2 rounded-xl text-xs font-bold transition {akSubTab === 'void' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">Audit Void ({voidLogs.length})</button>
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
               <select bind:value={akUnit} on:change={loadAkuntansi} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
-                <option value={0}>Semua Unit / Yayasan</option>
+                <option value={0}>Global (Yayasan + Semua Unit)</option>
                 {#each units as u}<option value={u.id}>{u.nama}</option>{/each}
               </select>
               <select bind:value={akBulan} on:change={loadAkuntansi} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
@@ -1080,6 +1240,7 @@
                 {#each bulanList as b}<option value={b.id}>{b.nama}</option>{/each}
               </select>
               <select bind:value={akTahun} on:change={loadAkuntansi} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
+                <option value={0}>Semua Tahun</option>
                 {#each [2025, 2026, 2027] as t}<option value={t}>{t}</option>{/each}
               </select>
             </div>
@@ -1092,11 +1253,8 @@
                   <h3 class="text-sm font-bold text-slate-900">Buku Kas Umum (Debit / Kredit / Saldo Berjalan)</h3>
                   <p class="text-xs text-slate-500">Mutasi kronologis penerimaan tagihan siswa dan pengeluaran operasional</p>
                 </div>
-                <button on:click={exportBKU} class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
-                  Ekspor BKU (.CSV)
-                </button>
+                <button on:click={exportBKU} class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Ekspor BKU (.CSV)</button>
               </div>
-
               <div class="overflow-x-auto">
                 <table class="w-full text-left border-collapse text-sm">
                   <thead>
@@ -1124,7 +1282,7 @@
                         <td class="py-2.5 px-3 text-right font-extrabold text-slate-900 tabular-nums">{rp(b.saldo)}</td>
                       </tr>
                     {:else}
-                      <tr><td colspan="8" class="py-10 text-center text-slate-400 text-sm">Belum ada mutasi kas pada periode ini.</td></tr>
+                      <tr><td colspan="8" class="py-10 text-center text-slate-400 text-sm">Belum ada mutasi kas pada filter ini.</td></tr>
                     {/each}
                   </tbody>
                 </table>
@@ -1153,14 +1311,12 @@
                   </div>
                   <div>
                     <label class="block text-xs font-bold text-slate-600 mb-1">Uraian Pengeluaran *</label>
-                    <input type="text" bind:value={keluarForm.uraian} required placeholder="Contoh: Pembayaran WiFi & Listrik Bulan Ini"
-                      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
+                    <input type="text" bind:value={keluarForm.uraian} required placeholder="Contoh: Pembayaran WiFi & Listrik" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
                   </div>
                   <div class="grid grid-cols-2 gap-3">
                     <div>
                       <label class="block text-xs font-bold text-slate-600 mb-1">Nominal (Rp) *</label>
-                      <input type="number" bind:value={keluarForm.jumlah} min="1" required placeholder="250000"
-                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-bold" />
+                      <input type="number" bind:value={keluarForm.jumlah} min="1" required placeholder="250000" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-bold" />
                     </div>
                     <div>
                       <label class="block text-xs font-bold text-slate-600 mb-1">Sumber Kas</label>
@@ -1174,9 +1330,7 @@
                     <label class="block text-xs font-bold text-slate-600 mb-1">Tanggal Transaksi</label>
                     <input type="date" bind:value={keluarForm.tanggal} required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
                   </div>
-                  <button type="submit" class="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm">
-                    Simpan Bukti Kas Keluar
-                  </button>
+                  <button type="submit" class="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm">Simpan Bukti Kas Keluar</button>
                 </form>
               </div>
 
@@ -1202,9 +1356,7 @@
                           <div class="text-xs text-slate-500">{pg.uraian}</div>
                         </td>
                         <td class="py-2.5 px-3 text-right font-bold text-rose-600 tabular-nums">{rp(pg.jumlah)}</td>
-                        <td class="py-2.5 px-3 text-right">
-                          <button on:click={() => deleteKeluar(pg)} class="text-xs text-rose-500 hover:underline font-semibold">Hapus</button>
-                        </td>
+                        <td class="py-2.5 px-3 text-right"><button on:click={() => deleteKeluar(pg)} class="text-xs text-rose-500 hover:underline font-semibold">Hapus</button></td>
                       </tr>
                     {:else}
                       <tr><td colspan="5" class="py-10 text-center text-slate-400 text-xs">Belum ada catatan pengeluaran kas.</td></tr>
@@ -1231,17 +1383,11 @@
                   <div class="text-xs font-bold uppercase tracking-wider text-emerald-700 mb-3">A. Pendapatan (Kas Masuk)</div>
                   <div class="divide-y divide-slate-100 text-sm">
                     {#each akData.pendapatan_pos || [] as p}
-                      <div class="py-2.5 flex justify-between">
-                        <span class="text-slate-700">{p.pos}</span>
-                        <strong class="tabular-nums text-slate-900">{rp(p.jumlah)}</strong>
-                      </div>
+                      <div class="py-2.5 flex justify-between"><span class="text-slate-700">{p.pos}</span><strong class="tabular-nums text-slate-900">{rp(p.jumlah)}</strong></div>
                     {:else}
                       <div class="py-4 text-xs text-slate-400">Belum ada pendapatan pada filter ini.</div>
                     {/each}
-                    <div class="pt-3 flex justify-between font-extrabold text-emerald-700">
-                      <span>Total Pendapatan</span>
-                      <span class="tabular-nums">{rp(akData.total_pendapatan_periode)}</span>
-                    </div>
+                    <div class="pt-3 flex justify-between font-extrabold text-emerald-700"><span>Total Pendapatan</span><span class="tabular-nums">{rp(akData.total_pendapatan_periode)}</span></div>
                   </div>
                 </div>
 
@@ -1249,17 +1395,11 @@
                   <div class="text-xs font-bold uppercase tracking-wider text-rose-700 mb-3">B. Beban & Pengeluaran</div>
                   <div class="divide-y divide-slate-100 text-sm">
                     {#each akData.beban_kategori || [] as b}
-                      <div class="py-2.5 flex justify-between">
-                        <span class="text-slate-700">{b.kategori}</span>
-                        <strong class="tabular-nums text-slate-900">{rp(b.jumlah)}</strong>
-                      </div>
+                      <div class="py-2.5 flex justify-between"><span class="text-slate-700">{b.kategori}</span><strong class="tabular-nums text-slate-900">{rp(b.jumlah)}</strong></div>
                     {:else}
                       <div class="py-4 text-xs text-slate-400">Belum ada pengeluaran pada filter ini.</div>
                     {/each}
-                    <div class="pt-3 flex justify-between font-extrabold text-rose-700">
-                      <span>Total Beban</span>
-                      <span class="tabular-nums">{rp(akData.total_beban_periode)}</span>
-                    </div>
+                    <div class="pt-3 flex justify-between font-extrabold text-rose-700"><span>Total Beban</span><span class="tabular-nums">{rp(akData.total_beban_periode)}</span></div>
                   </div>
                 </div>
               </div>
@@ -1317,12 +1457,8 @@
               </div>
               <div class="flex items-center gap-2">
                 <button on:click={() => { mutasiForm = { dari_kelas_id: kelasList[0]?.id || '', ke_kelas_id: '', mode: 'naik' }; mutasiModal = true; }}
-                  class="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold">
-                  Kenaikan Kelas
-                </button>
-                <button on:click={() => openSiswaModal()} class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
-                  + Tambah Siswa
-                </button>
+                  class="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold">Kenaikan Kelas</button>
+                <button on:click={() => openSiswaModal()} class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">+ Tambah Siswa</button>
               </div>
             </div>
 
@@ -1342,25 +1478,12 @@
                 <tbody class="divide-y divide-slate-100">
                   {#each siswas as s}
                     <tr class="hover:bg-slate-50/80">
-                      <td class="py-3 px-3 font-mono text-xs">
-                        <div class="font-bold text-slate-800">{s.nis}</div>
-                        {#if s.nisn}<div class="text-slate-400">{s.nisn}</div>{/if}
-                      </td>
+                      <td class="py-3 px-3 font-mono text-xs"><div class="font-bold text-slate-800">{s.nis}</div>{#if s.nisn}<div class="text-slate-400">{s.nisn}</div>{/if}</td>
                       <td class="py-3 px-3 font-bold text-slate-900">{s.nama}</td>
                       <td class="py-3 px-3 text-xs font-semibold text-slate-600">{s.jenis_kelamin}</td>
-                      <td class="py-3 px-3 text-xs">
-                        <div class="font-semibold text-emerald-700">{s.unit}</div>
-                        <div class="text-slate-600">{s.kelas}</div>
-                      </td>
-                      <td class="py-3 px-3 text-xs">
-                        <div>{s.nama_wali || '-'}</div>
-                        <div class="text-slate-400">{s.no_hp || ''}</div>
-                      </td>
-                      <td class="py-3 px-3 text-center">
-                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase {s.status === 'aktif' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'}">
-                          {s.status}
-                        </span>
-                      </td>
+                      <td class="py-3 px-3 text-xs"><div class="font-semibold text-emerald-700">{s.unit}</div><div class="text-slate-600">{s.kelas}</div></td>
+                      <td class="py-3 px-3 text-xs"><div>{s.nama_wali || '-'}</div><div class="text-slate-400">{s.no_hp || ''}</div></td>
+                      <td class="py-3 px-3 text-center"><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase {s.status === 'aktif' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'}">{s.status}</span></td>
                       <td class="py-3 px-3 text-right space-x-1 whitespace-nowrap">
                         <button on:click={() => openSiswaModal(s)} class="px-2.5 py-1 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold">Edit</button>
                         <button on:click={() => deleteSiswa(s)} class="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold">Hapus</button>
@@ -1374,40 +1497,74 @@
             </div>
           </div>
 
-        <!-- 5. DATA KELAS -->
+        <!-- 5. KELAS & UNIT (TAB PER UNIT + TABEL RAPI + EDIT WALI KELAS) -->
         {:else if activeTab === 'kelas'}
-          <div class="flex items-center justify-between">
-            <div>
-              <h3 class="text-base font-bold text-slate-900">Rombongan Belajar & Wali Kelas</h3>
-              <p class="text-xs text-slate-500">Daftar kelas aktif pada setiap unit sekolah</p>
-            </div>
-            <button on:click={() => { kelasForm = { nama_kelas: '', wali_kelas: '', unit_sekolah_id: units[0]?.id || '' }; kelasModal = true; }}
-              class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
-              + Tambah Kelas
-            </button>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {#each kelasList as k}
-              <div class="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col justify-between hover:border-emerald-300 transition">
-                <div>
-                  <div class="flex items-center justify-between">
-                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">{k.unit}</span>
-                    <span class="text-xs font-bold text-slate-500">{k.jumlah_siswa} Siswa</span>
-                  </div>
-                  <div class="text-lg font-extrabold text-slate-900 mt-3">{k.nama_kelas}</div>
-                  <div class="text-xs text-slate-500 mt-1">Wali Kelas: <strong class="text-slate-700">{k.wali_kelas || 'Belum diatur'}</strong></div>
-                </div>
-                <div class="mt-4 pt-3 border-t border-slate-100 flex justify-end">
-                  <button on:click={() => deleteKelas(k)} class="text-xs font-semibold text-rose-600 hover:underline">Hapus Kelas</button>
-                </div>
+          <div class="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-5">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div class="flex flex-wrap gap-1.5">
+                <button on:click={() => kelasUnitTab = 0}
+                  class="px-3.5 py-2 rounded-xl text-xs font-bold transition {kelasUnitTab === 0 ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                  Semua Unit ({kelasList.length})
+                </button>
+                {#each units as u}
+                  <button on:click={() => kelasUnitTab = u.id}
+                    class="px-3.5 py-2 rounded-xl text-xs font-bold transition {kelasUnitTab === u.id ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                    {u.nama} ({kelasList.filter(k => Number(k.unit_sekolah_id) === Number(u.id)).length})
+                  </button>
+                {/each}
               </div>
-            {:else}
-              <div class="col-span-full bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-400 text-sm">Belum ada data kelas.</div>
-            {/each}
+
+              <button on:click={() => openKelasModal()}
+                class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold self-start md:self-auto">
+                + Tambah Rombel / Kelas
+              </button>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr class="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
+                    <th class="py-3 px-4">Unit Pendidikan</th>
+                    <th class="py-3 px-4">Nama Kelas / Rombel</th>
+                    <th class="py-3 px-4">Wali Kelas</th>
+                    <th class="py-3 px-4 text-center">Jumlah Siswa</th>
+                    <th class="py-3 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  {#each displayedKelas as k}
+                    <tr class="hover:bg-slate-50/80">
+                      <td class="py-3 px-4">
+                        <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">{k.unit}</span>
+                      </td>
+                      <td class="py-3 px-4 font-extrabold text-slate-900">Kelas {k.nama_kelas}</td>
+                      <td class="py-3 px-4 text-xs {k.wali_kelas ? 'text-slate-800 font-semibold' : 'text-slate-400 italic'}">
+                        {k.wali_kelas || 'Belum diatur'}
+                      </td>
+                      <td class="py-3 px-4 text-center">
+                        <button on:click={() => { siswaUnit = k.unit_sekolah_id; siswaKelas = k.id; switchTab('siswa'); }}
+                          class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-bold text-slate-700 transition">
+                          {k.jumlah_siswa} Siswa →
+                        </button>
+                      </td>
+                      <td class="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                        <button on:click={() => openKelasModal(k)} class="px-3 py-1.5 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold text-slate-700">
+                          Edit / Wali Kelas
+                        </button>
+                        <button on:click={() => deleteKelas(k)} class="px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold">
+                          Hapus
+                        </button>
+                      </td>
+                    </tr>
+                  {:else}
+                    <tr><td colspan="5" class="py-10 text-center text-slate-400 text-sm">Belum ada kelas pada unit ini.</td></tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
           </div>
 
-        <!-- 6. MASTER TAGIHAN -->
+        <!-- 6. MASTER TAGIHAN (TARIF BISA DIEDIT + MONITOR TAGIHAN TERBIT) -->
         {:else if activeTab === 'tagihan'}
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div class="bg-white rounded-2xl border border-slate-200/80 p-6">
@@ -1455,8 +1612,8 @@
                 </div>
 
                 <div>
-                  <label class="block text-xs font-bold text-slate-600 mb-1">Nominal Khusus (Opsional)</label>
-                  <input type="number" bind:value={genForm.nominal_override} placeholder="Kosongkan jika pakai tarif default"
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Nominal Khusus (Wajib jika tarif default Rp 0)</label>
+                  <input type="number" bind:value={genForm.nominal_override} placeholder="Misal: 100000"
                     class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
                 </div>
 
@@ -1467,19 +1624,17 @@
               </form>
             </div>
 
-            <div class="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-5">
+            <div class="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
               <div>
                 <h3 class="text-base font-bold text-slate-900">Pos / Jenis Pembayaran</h3>
-                <p class="text-xs text-slate-500 mt-1">Master tarif SPP, daftar ulang, seragam, atau ujian</p>
+                <p class="text-xs text-slate-500 mt-1">Klik <strong>Atur Tarif</strong> untuk mengubah nominal default</p>
               </div>
 
-              <form on:submit={saveJenis} class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-50 p-3.5 rounded-2xl border border-slate-200/70">
-                <input type="text" bind:value={jenisForm.nama} required placeholder="Nama pos..."
-                  class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white" />
-                <input type="number" bind:value={jenisForm.nominal} required placeholder="Nominal (Rp)"
-                  class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white" />
-                <div class="flex gap-2">
-                  <select bind:value={jenisForm.periode} class="flex-1 px-2.5 py-2 rounded-xl border border-slate-200 text-xs bg-white">
+              <form on:submit={saveJenis} class="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-200/70">
+                <input type="text" bind:value={jenisForm.nama} required placeholder="Nama pos baru..." class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white" />
+                <input type="number" bind:value={jenisForm.nominal} required placeholder="Tarif (Rp)" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white" />
+                <div class="flex gap-1.5">
+                  <select bind:value={jenisForm.periode} class="flex-1 px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white">
                     <option value="bulanan">Bulanan</option>
                     <option value="tahunan">Tahunan</option>
                     <option value="sekali">Sekali</option>
@@ -1488,63 +1643,169 @@
                 </div>
               </form>
 
-              <div class="divide-y divide-slate-100">
+              <div class="divide-y divide-slate-100 max-h-96 overflow-y-auto pr-1">
                 {#each jenisList as j}
-                  <div class="py-3 flex items-center justify-between">
+                  <div class="py-3 flex items-center justify-between gap-2">
                     <div>
                       <div class="font-bold text-sm text-slate-900">{j.nama}</div>
                       <div class="text-[11px] uppercase tracking-wider text-slate-400">{j.periode}</div>
                     </div>
-                    <div class="font-extrabold text-sm text-emerald-700 tabular-nums">{rp(j.nominal)}</div>
+                    <div class="flex items-center gap-2">
+                      <span class="font-extrabold text-sm {j.nominal > 0 ? 'text-emerald-700' : 'text-amber-600'} tabular-nums">{rp(j.nominal)}</span>
+                      <button on:click={() => editJenisModal = { ...j }} class="px-2.5 py-1 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold text-slate-700">
+                        Atur Tarif
+                      </button>
+                      <button on:click={() => deleteJenis(j)} class="px-2 py-1 rounded-lg text-rose-500 hover:bg-rose-50 text-xs font-bold">✕</button>
+                    </div>
                   </div>
-                {:else}
-                  <div class="py-8 text-center text-xs text-slate-400">Belum ada pos pembayaran.</div>
                 {/each}
               </div>
             </div>
           </div>
 
-        <!-- 7. LAPORAN & EKSPOR EXCEL -->
+        <!-- 7. LAPORAN KEUANGAN (MODEL GLOBAL KONSOLIDASI + PER UNIT) -->
         {:else if activeTab === 'laporan'}
-          <div class="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="inline-flex rounded-xl bg-slate-100 p-1">
-                <button on:click={() => { lapJenis = 'pemasukan'; loadPembayarans(); }}
-                  class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition {lapJenis === 'pemasukan' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-600'}">
+          <div class="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div class="flex flex-wrap gap-1.5">
+                <button on:click={() => { lapJenis = 'konsolidasi'; loadLaporanData(); }}
+                  class="px-3.5 py-2 rounded-xl text-xs font-bold transition {lapJenis === 'konsolidasi' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
+                  Laporan Konsolidasi (Surplus/Defisit)
+                </button>
+                <button on:click={() => { lapJenis = 'bku'; loadLaporanData(); }}
+                  class="px-3.5 py-2 rounded-xl text-xs font-bold transition {lapJenis === 'bku' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
+                  Buku Kas Umum (BKU)
+                </button>
+                <button on:click={() => { lapJenis = 'pemasukan'; loadLaporanData(); }}
+                  class="px-3.5 py-2 rounded-xl text-xs font-bold transition {lapJenis === 'pemasukan' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
                   Jurnal Kas Masuk
                 </button>
-                <button on:click={() => { lapJenis = 'tunggakan'; tagihanStatus = ''; tagihanUnit = lapUnit; loadTagihans(); }}
-                  class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition {lapJenis === 'tunggakan' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-600'}">
-                  Rekap Tunggakan Siswa
+                <button on:click={() => { lapJenis = 'pengeluaran'; loadLaporanData(); }}
+                  class="px-3.5 py-2 rounded-xl text-xs font-bold transition {lapJenis === 'pengeluaran' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
+                  Jurnal Kas Keluar
+                </button>
+                <button on:click={() => { lapJenis = 'tunggakan'; loadLaporanData(); }}
+                  class="px-3.5 py-2 rounded-xl text-xs font-bold transition {lapJenis === 'tunggakan' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">
+                  Rekap Piutang Siswa
                 </button>
               </div>
-              <select bind:value={lapUnit} on:change={() => { loadPembayarans(); tagihanUnit = lapUnit; loadTagihans(); }}
-                class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
-                <option value={0}>Semua Unit</option>
-                {#each units as u}<option value={u.id}>{u.nama}</option>{/each}
-              </select>
+
+              <button on:click={exportLaporan} class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold self-start lg:self-auto">
+                Unduh Excel (.CSV)
+              </button>
             </div>
 
-            <button on:click={exportCSV} class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold self-start sm:self-auto">
-              Unduh Excel (.CSV)
-            </button>
+            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+              <span class="text-xs font-bold text-slate-500 mr-1">Cakupan Laporan:</span>
+              <select bind:value={lapUnit} on:change={loadLaporanData} class="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/40 text-xs font-bold text-emerald-900">
+                <option value={0}>Global (Konsolidasi Seluruh Yayasan)</option>
+                {#each units as u}<option value={u.id}>Unit: {u.nama}</option>{/each}
+              </select>
+              <select bind:value={lapBulan} on:change={loadLaporanData} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
+                <option value={0}>Semua Bulan (Tahunan)</option>
+                {#each bulanList as b}<option value={b.id}>{b.nama}</option>{/each}
+              </select>
+              <select bind:value={lapTahun} on:change={loadLaporanData} class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
+                <option value={0}>Semua Tahun</option>
+                {#each [2025, 2026, 2027] as t}<option value={t}>{t}</option>{/each}
+              </select>
+            </div>
           </div>
 
-          <div class="bg-white rounded-2xl border border-slate-200/80 p-5 overflow-x-auto">
-            {#if lapJenis === 'pemasukan'}
-              <div class="mb-4 flex items-center justify-between">
-                <h4 class="text-sm font-bold text-slate-900">Jurnal Transaksi Kas Masuk ({pembayarans.length} transaksi)</h4>
-                <div class="text-xs font-bold text-emerald-700">Total: {rp(pembayarans.reduce((a, b) => a + Number(b.jumlah_bayar || 0), 0))}</div>
+          <!-- ISI LAPORAN SESUAI MODEL -->
+          <div class="bg-white rounded-2xl border border-slate-200/80 p-6 overflow-x-auto">
+            <div class="border-b border-slate-200 pb-4 mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold uppercase tracking-wider text-emerald-700">{settings.nama_yayasan}</div>
+                <h4 class="text-base font-extrabold text-slate-900 mt-0.5">
+                  {lapJenis === 'konsolidasi' ? 'Laporan Aktivitas & Posisi Kas' : lapJenis === 'bku' ? 'Buku Kas Umum (BKU)' : lapJenis === 'pemasukan' ? 'Jurnal Penerimaan Kas' : lapJenis === 'pengeluaran' ? 'Jurnal Pengeluaran Kas' : 'Daftar Piutang / Tunggakan Siswa'}
+                  — {lapUnit === 0 ? 'Konsolidasi Global' : units.find(u => u.id === lapUnit)?.nama}
+                </h4>
               </div>
+              <button on:click={() => window.print()} class="px-3.5 py-2 rounded-xl border border-slate-200 hover:border-slate-400 text-xs font-bold text-slate-700 self-start">
+                Cetak / PDF
+              </button>
+            </div>
+
+            {#if lapJenis === 'konsolidasi'}
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
+                  <div class="text-xs text-slate-500">Total Kas Tunai + Bank</div>
+                  <div class="text-xl font-extrabold text-emerald-700 mt-1 tabular-nums">{rp(akData.total_kas)}</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
+                  <div class="text-xs text-slate-500">Piutang Siswa Belum Lunas</div>
+                  <div class="text-xl font-extrabold text-amber-700 mt-1 tabular-nums">{rp(akData.total_piutang)}</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
+                  <div class="text-xs text-slate-500">Surplus / Defisit Periode</div>
+                  <div class="text-xl font-extrabold {akData.surplus_defisit >= 0 ? 'text-emerald-700' : 'text-rose-600'} mt-1 tabular-nums">{rp(akData.surplus_defisit)}</div>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
+                <div>
+                  <div class="font-bold text-slate-800 mb-2">Rincian Pendapatan</div>
+                  <div class="divide-y divide-slate-100 border border-slate-200/80 rounded-xl p-3">
+                    {#each akData.pendapatan_pos || [] as p}
+                      <div class="py-2 flex justify-between"><span>{p.pos}</span><strong class="tabular-nums">{rp(p.jumlah)}</strong></div>
+                    {:else}
+                      <div class="py-4 text-xs text-slate-400">Tidak ada pendapatan pada periode ini.</div>
+                    {/each}
+                    <div class="pt-2 flex justify-between font-extrabold text-emerald-700"><span>Total Pendapatan</span><span>{rp(akData.total_pendapatan_periode)}</span></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="font-bold text-slate-800 mb-2">Rincian Pengeluaran</div>
+                  <div class="divide-y divide-slate-100 border border-slate-200/80 rounded-xl p-3">
+                    {#each akData.beban_kategori || [] as b}
+                      <div class="py-2 flex justify-between"><span>{b.kategori}</span><strong class="tabular-nums">{rp(b.jumlah)}</strong></div>
+                    {:else}
+                      <div class="py-4 text-xs text-slate-400">Tidak ada pengeluaran pada periode ini.</div>
+                    {/each}
+                    <div class="pt-2 flex justify-between font-extrabold text-rose-700"><span>Total Pengeluaran</span><span>{rp(akData.total_beban_periode)}</span></div>
+                  </div>
+                </div>
+              </div>
+
+            {:else if lapJenis === 'bku'}
+              <table class="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr class="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
+                    <th class="py-2.5 px-3">Tanggal</th>
+                    <th class="py-2.5 px-3">No. Bukti</th>
+                    <th class="py-2.5 px-3">Unit</th>
+                    <th class="py-2.5 px-3">Uraian</th>
+                    <th class="py-2.5 px-3 text-right">Debit</th>
+                    <th class="py-2.5 px-3 text-right">Kredit</th>
+                    <th class="py-2.5 px-3 text-right">Saldo</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  {#each akData.buku_kas || [] as b}
+                    <tr>
+                      <td class="py-2.5 px-3 text-xs text-slate-500">{b.tanggal}</td>
+                      <td class="py-2.5 px-3 font-mono text-xs">{b.nomor_bukti}</td>
+                      <td class="py-2.5 px-3 text-xs">{b.unit}</td>
+                      <td class="py-2.5 px-3 text-xs">{b.uraian}</td>
+                      <td class="py-2.5 px-3 text-right text-emerald-600 font-bold tabular-nums">{b.debit > 0 ? rp(b.debit) : '-'}</td>
+                      <td class="py-2.5 px-3 text-right text-rose-600 font-bold tabular-nums">{b.kredit > 0 ? rp(b.kredit) : '-'}</td>
+                      <td class="py-2.5 px-3 text-right font-extrabold tabular-nums">{rp(b.saldo)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+
+            {:else if lapJenis === 'pemasukan'}
               <table class="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr class="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
                     <th class="py-2.5 px-3">Kwitansi</th>
                     <th class="py-2.5 px-3">Tanggal</th>
                     <th class="py-2.5 px-3">Siswa</th>
-                    <th class="py-2.5 px-3">Pos Pembayaran</th>
+                    <th class="py-2.5 px-3">Pos</th>
                     <th class="py-2.5 px-3 text-right">Jumlah</th>
-                    <th class="py-2.5 px-3">Kasir</th>
+                    <th class="py-2.5 px-3">Petugas</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
@@ -1560,12 +1821,34 @@
                   {/each}
                 </tbody>
               </table>
+
+            {:else if lapJenis === 'pengeluaran'}
+              <table class="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr class="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
+                    <th class="py-2.5 px-3">No. Bukti</th>
+                    <th class="py-2.5 px-3">Tanggal</th>
+                    <th class="py-2.5 px-3">Unit</th>
+                    <th class="py-2.5 px-3">Kategori & Uraian</th>
+                    <th class="py-2.5 px-3 text-right">Jumlah</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  {#each pengeluarans as pg}
+                    <tr>
+                      <td class="py-2.5 px-3 font-mono text-xs text-rose-600">{pg.nomor_bukti}</td>
+                      <td class="py-2.5 px-3 text-xs text-slate-500">{pg.tanggal}</td>
+                      <td class="py-2.5 px-3 text-xs">{pg.unit}</td>
+                      <td class="py-2.5 px-3 text-xs"><strong>{pg.kategori}</strong> — {pg.uraian}</td>
+                      <td class="py-2.5 px-3 text-right font-bold text-rose-600 tabular-nums">{rp(pg.jumlah)}</td>
+                    </tr>
+                  {:else}
+                    <tr><td colspan="5" class="py-8 text-center text-xs text-slate-400">Belum ada data pengeluaran.</td></tr>
+                  {/each}
+                </tbody>
+              </table>
+
             {:else}
-              {@const belumLunas = tagihans.filter(t => t.status !== 'lunas')}
-              <div class="mb-4 flex items-center justify-between">
-                <h4 class="text-sm font-bold text-slate-900">Daftar Piutang / Tunggakan ({belumLunas.length} item)</h4>
-                <div class="text-xs font-bold text-amber-700">Total Tunggakan: {rp(belumLunas.reduce((a, b) => a + Number(b.sisa || 0), 0))}</div>
-              </div>
               <table class="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr class="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
@@ -1577,7 +1860,7 @@
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
-                  {#each belumLunas as t}
+                  {#each tagihans.filter(t => t.status !== 'lunas') as t}
                     <tr>
                       <td class="py-2.5 px-3 font-mono text-xs">{t.nis}</td>
                       <td class="py-2.5 px-3 text-xs font-bold">{t.nama}</td>
@@ -1591,51 +1874,90 @@
             {/if}
           </div>
 
-        <!-- 8. PENGATURAN TAHUN AJARAN & AKUN -->
+        <!-- 8. PENGATURAN (PROFIL YAYASAN, TAHUN AJARAN & KELOLA PETUGAS) -->
         {:else if activeTab === 'pengaturan'}
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
-              <div>
-                <h3 class="text-base font-bold text-slate-900">Tahun Ajaran</h3>
-                <p class="text-xs text-slate-500">Atur tahun pelajaran aktif untuk generate tagihan baru</p>
+            <div class="space-y-6">
+              <!-- PROFIL YAYASAN -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
+                <div>
+                  <h3 class="text-base font-bold text-slate-900">Identitas & Kop Kwitansi Yayasan</h3>
+                  <p class="text-xs text-slate-500">Tampil otomatis pada header kwitansi dan cetakan laporan keuangan</p>
+                </div>
+                <form on:submit={saveProfilYayasan} class="space-y-3 text-sm">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Nama Yayasan / Lembaga</label>
+                    <input type="text" bind:value={settings.nama_yayasan} class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">Alamat Lengkap</label>
+                    <input type="text" bind:value={settings.alamat_yayasan} class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+                  </div>
+                  <div class="grid grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-bold text-slate-600 mb-1">No. Telepon / WA</label>
+                      <input type="text" bind:value={settings.telp_yayasan} class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-slate-600 mb-1">Penanggung Jawab</label>
+                      <input type="text" bind:value={settings.nama_bendahara} class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+                    </div>
+                  </div>
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Simpan Identitas</button>
+                </form>
               </div>
 
-              <form on:submit={saveTahunAjaran} class="flex gap-2">
-                <input type="text" bind:value={taNama} required placeholder="Contoh: 2026/2027"
-                  class="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 text-sm" />
-                <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">+ Tambah</button>
-              </form>
-
-              <div class="divide-y divide-slate-100">
-                {#each tahunAjarans as ta}
-                  <div class="py-3 flex items-center justify-between">
-                    <div class="font-bold text-sm text-slate-800">{ta.nama}</div>
-                    {#if ta.aktif}
-                      <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Aktif</span>
-                    {:else}
-                      <button on:click={() => setTahunAktif(ta.id)} class="px-3 py-1 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold">
-                        Jadikan Aktif
-                      </button>
-                    {/if}
-                  </div>
-                {/each}
+              <!-- TAHUN AJARAN -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
+                <div>
+                  <h3 class="text-base font-bold text-slate-900">Tahun Ajaran</h3>
+                  <p class="text-xs text-slate-500">Atur tahun pelajaran aktif untuk generate tagihan baru</p>
+                </div>
+                <form on:submit={saveTahunAjaran} class="flex gap-2">
+                  <input type="text" bind:value={taNama} required placeholder="Contoh: 2027/2028" class="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">+ Tambah</button>
+                </form>
+                <div class="divide-y divide-slate-100">
+                  {#each tahunAjarans as ta}
+                    <div class="py-2.5 flex items-center justify-between">
+                      <div class="font-bold text-sm text-slate-800">{ta.nama}</div>
+                      {#if ta.aktif}
+                        <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Aktif</span>
+                      {:else}
+                        <button on:click={() => setTahunAktif(ta.id)} class="px-3 py-1 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold">Jadikan Aktif</button>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
               </div>
             </div>
 
+            <!-- PETUGAS & BENDAHARA UNIT -->
             <div class="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
-              <div>
-                <h3 class="text-base font-bold text-slate-900">Petugas & Bendahara Unit</h3>
-                <p class="text-xs text-slate-500">Daftar akun pengelola sistem keuangan yayasan</p>
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-base font-bold text-slate-900">Petugas & Bendahara Unit</h3>
+                  <p class="text-xs text-slate-500">Kelola hak akses operator & bendahara per unit</p>
+                </div>
+                <button on:click={() => openUserModal()} class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                  + Tambah Petugas
+                </button>
               </div>
 
               <div class="divide-y divide-slate-100">
                 {#each usersList as u}
                   <div class="py-3 flex items-center justify-between gap-2">
-                    <div>
-                      <div class="font-bold text-sm text-slate-900">{u.name}</div>
-                      <div class="text-xs text-slate-500">{u.email} • {u.unit}</div>
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2">
+                        <span class="font-bold text-sm text-slate-900 truncate">{u.name}</span>
+                        {#if !u.is_active}<span class="px-1.5 py-0.5 rounded text-[10px] bg-rose-50 text-rose-600 font-bold">Nonaktif</span>{/if}
+                      </div>
+                      <div class="text-xs text-slate-500 truncate">{u.email} • {u.unit}</div>
                     </div>
-                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">{u.role}</span>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">{u.role}</span>
+                      <button on:click={() => openUserModal(u)} class="px-2.5 py-1 rounded-lg border border-slate-200 hover:border-emerald-500 text-xs font-semibold">Edit</button>
+                    </div>
                   </div>
                 {/each}
               </div>
@@ -1645,7 +1967,7 @@
       </main>
     </div>
 
-    <!-- CLEAN MOBILE BOTTOM NAV -->
+    <!-- MOBILE BOTTOM NAV -->
     <nav class="md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 flex justify-around z-30">
       {#each navItems.slice(0, 6) as item}
         <button on:click={() => switchTab(item.id)}
@@ -1669,17 +1991,14 @@
         </div>
         <button on:click={() => bayarModal = null} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
       </div>
-
       <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200/80 text-xs space-y-1">
         <div class="font-bold text-emerald-900">{bayarModal.jenis} — {bayarModal.periode}</div>
         <div class="text-emerald-700">Sisa Tagihan: <strong>{rp(bayarModal.sisa)}</strong></div>
       </div>
-
       <form on:submit={submitBayar} class="space-y-4">
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Jumlah Bayar (Rp)</label>
-          <input type="number" bind:value={bayarNominal} min="1" max={bayarModal.sisa} required
-            class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-base font-bold text-slate-900 focus:border-emerald-500 focus:outline-none" />
+          <input type="number" bind:value={bayarNominal} min="1" max={bayarModal.sisa} required class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-base font-bold text-slate-900" />
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Akun Kas / Metode</label>
@@ -1691,41 +2010,35 @@
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Catatan (Opsional)</label>
-          <input type="text" bind:value={bayarCatatan} placeholder="Keterangan tambahan..."
-            class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="text" bind:value={bayarCatatan} placeholder="Keterangan tambahan..." class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm" />
         </div>
         <div class="flex gap-2 pt-2">
           <button type="button" on:click={() => bayarModal = null} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
-          <button type="submit" disabled={bayarLoading} class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">
-            {bayarLoading ? 'Menyimpan...' : 'Simpan & Cetak'}
-          </button>
+          <button type="submit" disabled={bayarLoading} class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">{bayarLoading ? 'Menyimpan...' : 'Simpan & Cetak'}</button>
         </div>
       </form>
     </div>
   </div>
 {/if}
 
-<!-- MODAL VOID KWITANSI -->
+<!-- MODAL VOID -->
 {#if voidModal}
   <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
       <div class="flex items-start justify-between">
         <div>
-          <h3 class="text-base font-bold text-rose-700">Pembatalan Kwitansi (Void Akuntansi)</h3>
+          <h3 class="text-base font-bold text-rose-700">Pembatalan Kwitansi (Void)</h3>
           <p class="text-xs text-slate-500">{voidModal.nomor_kwitansi} • {voidModal.nama}</p>
         </div>
         <button on:click={() => voidModal = null} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
       </div>
-
       <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
-        Pembatalan ini akan mengurangi kas sebesar <strong>{rp(voidModal.jumlah_bayar)}</strong> dan mengembalikan status tagihan siswa menjadi belum lunas.
+        Pembatalan ini mengurangi kas sebesar <strong>{rp(voidModal.jumlah_bayar)}</strong> dan mengembalikan piutang siswa.
       </div>
-
       <form on:submit={submitVoid} class="space-y-4">
         <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Alasan Pembatalan (Wajib untuk Audit) *</label>
-          <input type="text" bind:value={voidAlasan} required placeholder="Contoh: Salah pilih nama siswa / salah nominal"
-            class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <label class="block text-xs font-bold text-slate-600 mb-1">Alasan Pembatalan *</label>
+          <input type="text" bind:value={voidAlasan} required placeholder="Contoh: Salah pilih siswa / salah nominal" class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm" />
         </div>
         <div class="flex gap-2 pt-2">
           <button type="button" on:click={() => voidModal = null} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
@@ -1736,7 +2049,7 @@
   </div>
 {/if}
 
-<!-- MODAL DISKON / KERINGANAN -->
+<!-- MODAL DISKON -->
 {#if diskonModal}
   <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -1747,22 +2060,19 @@
         </div>
         <button on:click={() => diskonModal = null} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
       </div>
-
       <form on:submit={submitDiskon} class="space-y-4">
         <div class="text-xs text-slate-600">Tarif Awal Tagihan: <strong>{rp(diskonModal.awal)}</strong></div>
         <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Nominal Potongan / Beasiswa (Rp)</label>
-          <input type="number" bind:value={diskonNominal} min="0" max={diskonModal.awal} required
-            class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
+          <label class="block text-xs font-bold text-slate-600 mb-1">Nominal Potongan (Rp)</label>
+          <input type="number" bind:value={diskonNominal} min="0" max={diskonModal.awal} required class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Alasan / Keterangan</label>
-          <input type="text" bind:value={diskonKet} placeholder="Misal: Keringanan Yatim / Prestasi"
-            class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="text" bind:value={diskonKet} placeholder="Misal: Keringanan Yatim / Prestasi" class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm" />
         </div>
         <div class="flex gap-2 pt-2">
           <button type="button" on:click={() => diskonModal = null} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
-          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Terapkan Potongan</button>
+          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Terapkan</button>
         </div>
       </form>
     </div>
@@ -1774,11 +2084,10 @@
   <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl border border-slate-200 max-w-sm w-full p-6 shadow-2xl space-y-4">
       <div class="text-center border-b border-dashed border-slate-300 pb-4">
-        <div class="font-extrabold text-base text-slate-900">YPI MIFTAHUL KHOIROT</div>
-        <div class="text-[11px] text-slate-500">Bukti Pembayaran Pendidikan Resmi</div>
+        <div class="font-extrabold text-sm text-slate-900">{settings.nama_yayasan}</div>
+        <div class="text-[10px] text-slate-500 mt-0.5">{settings.alamat_yayasan}</div>
         <div class="mt-2 font-mono text-xs font-bold text-emerald-700 bg-emerald-50 inline-block px-3 py-1 rounded-full">{kwitansiModal.nomor}</div>
       </div>
-
       <div class="text-xs space-y-2 text-slate-700">
         <div class="flex justify-between"><span>Tanggal</span><strong class="text-slate-900">{kwitansiModal.tanggal}</strong></div>
         <div class="flex justify-between"><span>Nama Siswa</span><strong class="text-slate-900">{kwitansiModal.nama}</strong></div>
@@ -1794,11 +2103,131 @@
           <span>Petugas Loket</span><span>{kwitansiModal.petugas}</span>
         </div>
       </div>
-
       <div class="flex gap-2 pt-2">
         <button on:click={() => kwitansiModal = null} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Tutup</button>
         <button on:click={() => window.print()} class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Cetak Struk</button>
       </div>
+    </div>
+  </div>
+{/if}
+
+<!-- MODAL EDIT TARIF POS PEMBAYARAN -->
+{#if editJenisModal}
+  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">Atur Tarif Default Pos Pembayaran</h3>
+        <button on:click={() => editJenisModal = null} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+      <form on:submit={updateJenis} class="space-y-3 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Nama Pos Pembayaran</label>
+          <input type="text" bind:value={editJenisModal.nama} required class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Tarif Default (Rp)</label>
+          <input type="number" bind:value={editJenisModal.nominal} min="0" required class="w-full px-3.5 py-2 rounded-xl border border-slate-200 font-bold" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Periode Tagihan</label>
+          <select bind:value={editJenisModal.periode} class="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white">
+            <option value="bulanan">Bulanan</option>
+            <option value="tahunan">Tahunan</option>
+            <option value="sekali">Sekali</option>
+          </select>
+        </div>
+        <div class="flex gap-2 pt-3">
+          <button type="button" on:click={() => editJenisModal = null} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
+          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Simpan Tarif</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- MODAL TAMBAH/EDIT KELAS -->
+{#if kelasModal}
+  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">{kelasForm.id ? 'Edit Kelas & Wali Kelas' : 'Tambah Kelas Baru'}</h3>
+        <button on:click={() => kelasModal = false} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+      <form on:submit={saveKelas} class="space-y-3 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Unit Sekolah *</label>
+          <select bind:value={kelasForm.unit_sekolah_id} required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white">
+            {#each units as u}<option value={u.id}>{u.nama}</option>{/each}
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Nama Kelas *</label>
+          <input type="text" bind:value={kelasForm.nama_kelas} required placeholder="Contoh: 7A atau X IPA 1" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Wali Kelas</label>
+          <input type="text" bind:value={kelasForm.wali_kelas} placeholder="Nama lengkap wali kelas..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
+        </div>
+        <div class="flex gap-2 pt-3">
+          <button type="button" on:click={() => kelasModal = false} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
+          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Simpan Kelas</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- MODAL TAMBAH/EDIT PETUGAS -->
+{#if userModal}
+  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">{userForm.id ? 'Edit Akun Petugas' : 'Tambah Petugas Baru'}</h3>
+        <button on:click={() => userModal = false} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+      <form on:submit={saveUser} class="space-y-3 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Nama Lengkap *</label>
+          <input type="text" bind:value={userForm.name} required class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Email Login *</label>
+          <input type="email" bind:value={userForm.email} required class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">{userForm.id ? 'Password Baru (Kosongkan jika tidak diubah)' : 'Password *'}</label>
+          <input type="password" bind:value={userForm.password} required={!userForm.id} class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Cakupan Unit</label>
+            <select bind:value={userForm.unit_sekolah_id} class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white">
+              <option value="">Semua Unit (Pusat)</option>
+              {#each units as u}<option value={u.id}>{u.nama}</option>{/each}
+            </select>
+          </div>
+          {#if !userForm.id}
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Role / Jabatan</label>
+              <select bind:value={userForm.role_name} class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white">
+                {#each rolesList as r}<option value={r.name}>{r.name}</option>{/each}
+              </select>
+            </div>
+          {:else}
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Status Akun</label>
+              <select bind:value={userForm.is_active} class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white">
+                <option value={true}>Aktif</option>
+                <option value={false}>Nonaktif</option>
+              </select>
+            </div>
+          {/if}
+        </div>
+        <div class="flex gap-2 pt-3">
+          <button type="button" on:click={() => userModal = false} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
+          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Simpan Akun</button>
+        </div>
+      </form>
     </div>
   </div>
 {/if}
@@ -1811,7 +2240,6 @@
         <h3 class="text-base font-bold text-slate-900">{siswaForm.id ? 'Edit Data Siswa' : 'Tambah Siswa Baru'}</h3>
         <button on:click={() => siswaModal = false} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
       </div>
-
       <form on:submit={saveSiswa} class="space-y-3 text-sm">
         <div class="grid grid-cols-2 gap-3">
           <div>
@@ -1823,12 +2251,10 @@
             <input type="text" bind:value={siswaForm.nisn} class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
           </div>
         </div>
-
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Nama Lengkap Siswa *</label>
           <input type="text" bind:value={siswaForm.nama} required class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
         </div>
-
         <div class="grid grid-cols-3 gap-3">
           <div>
             <label class="block text-xs font-bold text-slate-600 mb-1">Gender</label>
@@ -1852,7 +2278,6 @@
             </select>
           </div>
         </div>
-
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-bold text-slate-600 mb-1">Nama Wali Murid</label>
@@ -1863,7 +2288,6 @@
             <input type="text" bind:value={siswaForm.no_hp} class="w-full px-3.5 py-2 rounded-xl border border-slate-200" />
           </div>
         </div>
-
         {#if siswaForm.id}
           <div>
             <label class="block text-xs font-bold text-slate-600 mb-1">Status Siswa</label>
@@ -1875,7 +2299,6 @@
             </select>
           </div>
         {/if}
-
         <div class="flex gap-2 pt-3">
           <button type="button" on:click={() => siswaModal = false} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
           <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Simpan Siswa</button>
@@ -1885,7 +2308,7 @@
   </div>
 {/if}
 
-<!-- MODAL KENAIKAN KELAS / MUTASI -->
+<!-- MODAL KENAIKAN KELAS -->
 {#if mutasiModal}
   <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -1893,7 +2316,6 @@
         <h3 class="text-base font-bold text-slate-900">Kenaikan Kelas / Kelulusan Massal</h3>
         <button on:click={() => mutasiModal = false} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
       </div>
-
       <form on:submit={submitMutasi} class="space-y-3 text-sm">
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Kelas Asal *</label>
@@ -1901,7 +2323,6 @@
             {#each kelasList as k}<option value={k.id}>{k.unit} - {k.nama_kelas} ({k.jumlah_siswa} siswa)</option>{/each}
           </select>
         </div>
-
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Jenis Proses</label>
           <select bind:value={mutasiForm.mode} class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white">
@@ -1909,7 +2330,6 @@
             <option value="lulus">Luluskan Seluruh Siswa Kelas Ini</option>
           </select>
         </div>
-
         {#if mutasiForm.mode === 'naik'}
           <div>
             <label class="block text-xs font-bold text-slate-600 mb-1">Kelas Tujuan *</label>
@@ -1919,45 +2339,9 @@
             </select>
           </div>
         {/if}
-
         <div class="flex gap-2 pt-3">
           <button type="button" on:click={() => mutasiModal = false} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
           <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Proses Mutasi</button>
-        </div>
-      </form>
-    </div>
-  </div>
-{/if}
-
-<!-- MODAL TAMBAH KELAS -->
-{#if kelasModal}
-  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-bold text-slate-900">Tambah Kelas Baru</h3>
-        <button on:click={() => kelasModal = false} class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
-      </div>
-
-      <form on:submit={saveKelas} class="space-y-3 text-sm">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Unit Sekolah *</label>
-          <select bind:value={kelasForm.unit_sekolah_id} required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white">
-            {#each units as u}<option value={u.id}>{u.nama}</option>{/each}
-          </select>
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Nama Kelas *</label>
-          <input type="text" bind:value={kelasForm.nama_kelas} required placeholder="Contoh: VII-A atau X IPA 1"
-            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Wali Kelas</label>
-          <input type="text" bind:value={kelasForm.wali_kelas} placeholder="Nama wali kelas..."
-            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
-        </div>
-        <div class="flex gap-2 pt-3">
-          <button type="button" on:click={() => kelasModal = false} class="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold">Batal</button>
-          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Simpan Kelas</button>
         </div>
       </form>
     </div>
