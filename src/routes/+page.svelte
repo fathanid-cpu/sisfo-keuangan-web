@@ -1,4 +1,4 @@
-<script>
+﻿<script>
   import { onMount, onDestroy } from 'svelte';
 
   const API_URL = import.meta.env.VITE_API_URL || 'https://api-sisfo.miftahulkhoirot.sch.id';
@@ -234,7 +234,7 @@
           <nav class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
             <button on:click={() => { tab = 'dashboard'; fetchDashboard(); }}
               class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition {tab === 'dashboard' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
-              Quickcount Dashboard
+              Ringkasan Keuangan
             </button>
             <button on:click={() => { tab = 'loket'; fetchTagihans(); }}
               class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition {tab === 'loket' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
