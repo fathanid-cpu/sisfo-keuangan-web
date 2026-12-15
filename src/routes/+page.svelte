@@ -246,6 +246,7 @@
       kelasList = k || [];
       jenisList = j || [];
       tahunAjarans = ta || [];
+      tarifRules = await apiFetch('/api/tarif-rules').catch(() => []);
       if (st && st.nama_yayasan) settings = { ...settings, ...st };
       if (jenisList.length && !genForm.jenis_pembayaran_id) {
         genForm.jenis_pembayaran_id = jenisList[0].id;
@@ -632,6 +633,46 @@
     } catch (err) {
       notify(err.message, 'error');
     }
+  }
+
+  async function saveTarifRule(e) {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/tarif-rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          jenis_pembayaran_id: Number(ruleForm.jenis_pembayaran_id || jenisList[0]?.id || 0),
+          unit_sekolah_id: ruleForm.unit_sekolah_id ? Number(ruleForm.unit_sekolah_id) : null,
+          kelas_id: ruleForm.kelas_id ? Number(ruleForm.kelas_id) : null,
+          nominal: Number(ruleForm.nominal)
+        })
+      });
+      ruleForm = { ...ruleForm, nominal: '' };
+      notify('Tarif per unit/kelas disimpan');
+      tarifRules = await apiFetch('/api/tarif-rules');
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
+  async function deleteTarifRule(id) {
+    try {
+      await apiFetch(`/api/tarif-rules/${id}`, { method: 'DELETE' });
+      notify('Aturan tarif dihapus');
+      tarifRules = await apiFetch('/api/tarif-rules');
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
+  function resolvePreviewTarif(jpId, unitId, kelasId, overrideVal) {
+    if (Number(overrideVal) > 0) return Number(overrideVal);
+    const byKelas = tarifRules.find(r => Number(r.jenis_pembayaran_id) === Number(jpId) && Number(kelasId) > 0 && Number(r.kelas_id) === Number(kelasId));
+    if (byKelas) return Number(byKelas.nominal);
+    const byUnit = tarifRules.find(r => Number(r.jenis_pembayaran_id) === Number(jpId) && Number(unitId) > 0 && Number(r.unit_sekolah_id) === Number(unitId) && Number(r.kelas_id) === 0);
+    if (byUnit) return Number(byUnit.nominal);
+    const base = jenisList.find(j => Number(j.id) === Number(jpId));
+    return Number(base?.nominal || 0);
   }
 
   async function runGenerateTagihan(e) {
